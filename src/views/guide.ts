@@ -7,6 +7,7 @@ import { BootApp } from "../BootApp";
 import { sleep } from "../utils";
 
 const RELOAD_PROJECT_COMMAND = "java.projectConfiguration.update";
+const ADD_DEPENDENCY_COMMAND = "maven.project.addDependency";
 
 export function init(context: vscode.ExtensionContext) {
     context.subscriptions.push(
@@ -27,11 +28,12 @@ export function init(context: vscode.ExtensionContext) {
         }),
         instrumentOperationAsVsCodeCommand("spring.enableActuator", async (app: BootApp) => {
             const mavenExt = vscode.extensions.getExtension("vscjava.vscode-maven");
-            if (mavenExt?.isActive) {
+            const commands = await vscode.commands.getCommands(true);
+            if (mavenExt?.isActive && commands.includes(ADD_DEPENDENCY_COMMAND)) {
                 const pomUri = vscode.Uri.joinPath(vscode.Uri.parse(app.path), "/pom.xml");
                 try {
                     await vscode.workspace.fs.readFile(pomUri);
-                    await vscode.commands.executeCommand("maven.project.addDependency", {
+                    await vscode.commands.executeCommand(ADD_DEPENDENCY_COMMAND, {
                         pomPath: pomUri.fsPath,
                         groupId: "org.springframework.boot",
                         artifactId: "spring-boot-starter-actuator",
@@ -44,8 +46,11 @@ export function init(context: vscode.ExtensionContext) {
                         // save pom.xml to apply change
                         const textEditor = await vscode.window.showTextDocument(pomUri);
                         await textEditor.document.save();
-                        // force to reload project in case of pending interaction
-                        await vscode.commands.executeCommand(RELOAD_PROJECT_COMMAND, pomUri);
+                        // force to reload project in case of pending interaction.
+                        // An extension without this command reloads the project when pom.xml is saved.
+                        if (commands.includes(RELOAD_PROJECT_COMMAND)) {
+                            await vscode.commands.executeCommand(RELOAD_PROJECT_COMMAND, pomUri);
+                        }
                         // Workaround: wait 2s for project updating.
                         // TODO: should wait an explict signal when project is updated.
                         await sleep(2000);

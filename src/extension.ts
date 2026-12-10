@@ -11,12 +11,14 @@ import { init as initLiveDataController } from './controllers/LiveDataController
 import { loadSymbols } from './controllers/SymbolsController';
 import { dashboard } from './global';
 import { dispose as disposeGutter, init as initGutter } from './gutter';
+import { selectJavaBackend } from './javaRuntime/adapter';
+import { RedHatAdapter } from './javaRuntime/redhat';
 import { LocalAppController } from './LocalAppController';
 import { LocalAppManager } from './LocalAppManager';
 import { navigateToLocation } from './models/symbols';
 import { showBeanHierarchy, showDependencies, showInjectedInto } from './references-view';
 import { connectRemoteApp, disconnectRemoteApp, RemoteAppManager } from './RemoteAppManager';
-import { showFilterInView } from './utils';
+import { parseProcessId, showFilterInView } from './utils';
 import { AppDataProvider } from './views/apps';
 import { BeansDataProvider, openBeanHandler } from './views/beans';
 import { init as initActuatorGuide } from './views/guide';
@@ -36,15 +38,24 @@ export async function activate(context: vscode.ExtensionContext) {
 
 export async function initializeExtension(_oprationId: string, context: vscode.ExtensionContext) {
     dashboard.context = context;
-    const localAppManager = new LocalAppManager();
+    const installedBackend = selectJavaBackend();
+    // Without a Java extension no app is listed, so this fallback never launches anything.
+    // It only saves the callers a null check.
+    const backend = installedBackend ?? new RedHatAdapter();
+    const localAppManager = new LocalAppManager(installedBackend);
+    context.subscriptions.push(localAppManager);
     const remoteAppManager = new RemoteAppManager();
     const appsProvider = new AppDataProvider(localAppManager, remoteAppManager, context);
     dashboard.appsProvider = appsProvider;
 
-    const controller: LocalAppController = new LocalAppController(appsProvider.manager, context);
+    const controller: LocalAppController = new LocalAppController(appsProvider.manager, context, backend);
 
     const appsView = vscode.window.createTreeView('spring.apps', { treeDataProvider: appsProvider, showCollapseAll: false });
     context.subscriptions.push(appsView);
+    // Explains an empty list while the Java extension does not respond.
+    context.subscriptions.push(localAppManager.onDidChangeWaitingForBackend(waiting => {
+        appsView.message = waiting ? "Waiting for the Java extension to report the projects of this workspace." : undefined;
+    }));
     context.subscriptions.push(instrumentOperationAsVsCodeCommand("spring-boot-dashboard.refresh", () => {
         appsProvider.manager.fireDidChangeApps(undefined);
     }));
@@ -62,24 +73,31 @@ export async function initializeExtension(_oprationId: string, context: vscode.E
         instrumentOperationAsVsCodeCommand("spring-boot-dashboard.localapp.stop-multiple", async () => await controller.stopBootApps()),
     );
 
-    vscode.debug.onDidStartDebugSession((session: vscode.DebugSession) => {
-        if (session.type === "java") {
-            controller.onDidStartBootApp(session);
-        }
-    });
-    vscode.debug.onDidTerminateDebugSession((session: vscode.DebugSession) => {
-        if (session.type === "java") {
-            controller.onDidStopBootApp(session);
-        }
-    });
-    vscode.debug.onDidReceiveDebugSessionCustomEvent(e => {
-        if (e.session.type === 'java' && e.event === 'processid') {
-            const app = appsProvider.manager.getAppList().find(app => app.name === e.session.configuration.projectName);
-            if (app) {
-                app.pid = parseInt(e.body.processId);
+    const isBackendSession = (session: vscode.DebugSession) => session.type === backend.debugType;
+    context.subscriptions.push(
+        vscode.debug.onDidStartDebugSession((session: vscode.DebugSession) => {
+            if (isBackendSession(session)) {
+                controller.onDidStartBootApp(session);
             }
-        }
-    });
+        }),
+        vscode.debug.onDidTerminateDebugSession((session: vscode.DebugSession) => {
+            if (isBackendSession(session)) {
+                controller.onDidStopBootApp(session);
+            }
+        }),
+        vscode.debug.onDidReceiveDebugSessionCustomEvent(e => {
+            if (isBackendSession(e.session) && e.event === 'processid') {
+                const pid = parseProcessId(e.body);
+                if (pid !== undefined) {
+                    // This event can arrive before the session is bound to its app.
+                    const app = controller.findAppOfSession(e.session);
+                    if (app) {
+                        app.pid = pid;
+                    }
+                }
+            }
+        }),
+    );
 
     // live data
     const beansProvider = new BeansDataProvider();

@@ -6,9 +6,10 @@ import { ChildProcess } from "child_process";
 import * as path from "path";
 import * as vscode from "vscode";
 import { AppState, BootApp } from "./BootApp";
+import { JavaBackendAdapter } from "./javaRuntime/adapter";
 import { LocalAppManager } from "./LocalAppManager";
 import { MainClassData } from "./types/jdtls";
-import { constructOpenUrl, excludeTestMainClasses, isActuatorJarFile, isConcreteJavaLaunchConfiguration, readAll } from "./utils";
+import { constructOpenUrl, excludeTestMainClasses, readAll } from "./utils";
 
 import getPort = require("get-port");
 import { sendInfo } from "vscode-extension-telemetry-wrapper";
@@ -18,7 +19,8 @@ export class LocalAppController {
 
     constructor(
         private manager: LocalAppManager,
-        private context: vscode.ExtensionContext
+        private context: vscode.ExtensionContext,
+        private backend: JavaBackendAdapter
     ) { }
 
     public getAppList(): BootApp[] {
@@ -36,15 +38,34 @@ export class LocalAppController {
             );
             if (appsToRun !== undefined) {
                 const appPaths = appsToRun.map(elem => elem.path);
-                await Promise.all(appList.filter(app => appPaths.indexOf(app.path) > -1).map(app => this.runBootApp(app, debug)));
+                // Check once, so the user gets one message instead of one per app.
+                if (appPaths.length > 0 && !await this.backend.ensureCanLaunch()) {
+                    return;
+                }
+                await Promise.all(appList.filter(app => appPaths.indexOf(app.path) > -1).map(app => this._launchBootApp(app, debug)));
             }
         }
     }
 
     public async runBootApp(app: BootApp, debug?: boolean, profile?: string): Promise<void> {
+        if (!await this.backend.ensureCanLaunch()) {
+            return;
+        }
+        await this._launchBootApp(app, debug, profile);
+    }
+
+    private async _launchBootApp(app: BootApp, debug?: boolean, profile?: string): Promise<void> {
         const mainClasData = await vscode.window.withProgress(
             { location: vscode.ProgressLocation.Window, title: `Resolving main classes for ${app.name}...` },
             async () => {
+                try {
+                    await app.getMainClasses();
+                } catch (error) {
+                    // The Java extension is not ready, e.g. still importing the project.
+                    console.error(`Failed to resolve the main classes of ${app.name}.`, error);
+                    vscode.window.showWarningMessage(`The main classes of ${app.name} cannot be resolved yet. Try again once the Java extension has loaded the project.`);
+                    return undefined;
+                }
                 const mainClassList = await this._getMainClassCandidates(app);
 
                 if (mainClassList && mainClassList instanceof Array && mainClassList.length > 0) {
@@ -55,7 +76,8 @@ export class LocalAppController {
             }
         );
         if (mainClasData === null) {
-            vscode.window.showWarningMessage("No main class is found.");
+            const noAnswerMessage = app.mainClassesAnswered ? undefined : this.backend.noMainClassAnswerMessage;
+            vscode.window.showWarningMessage(noAnswerMessage ?? "No main class is found.");
             return;
         }
         if (mainClasData === undefined) {
@@ -71,18 +93,18 @@ export class LocalAppController {
         app.activeSessionName = targetConfig.name;
 
         // Scope the runtime configuration without changing the launch.json entry.
-        targetConfig = await resolveDebugConfigurationWithSubstitutedVariables({
+        targetConfig = await withJmxFlags({
             ...targetConfig,
             projectName: targetConfig.projectName ?? app.name,
-        });
-        app.jmxPort = parseJMXPort(targetConfig.vmArgs);
+        }, this.backend);
+        app.jmxPort = parseJMXPort(this.backend.readVmArgs(targetConfig));
 
-        const launchConfig = Object.assign({}, targetConfig, {
+        let launchConfig: vscode.DebugConfiguration = Object.assign({}, targetConfig, {
             noDebug: !debug,
             cwd: appResource.fsPath,
         });
         if (profile) {
-            launchConfig.vmArgs = launchConfig.vmArgs + ` -Dspring.profiles.active=${profile}`;
+            launchConfig = this.backend.appendVmArgs(launchConfig, [`-Dspring.profiles.active=${profile}`]);
         }
 
         await vscode.debug.startDebugging(
@@ -132,21 +154,36 @@ export class LocalAppController {
     }
 
 
-    public onDidStartBootApp(session: vscode.DebugSession): void {
+    /** Finds the app running in `session`, even if the session is not bound to it yet. */
+    public findAppOfSession(session: vscode.DebugSession): BootApp | undefined {
+        const apps = this.manager.getAppList();
+        const configuration = session.configuration;
+        const bound = this.manager.getAppBySession(session);
+        if (bound) {
+            return bound;
+        }
         // exact match
-        let app: BootApp | undefined = this.manager.getAppList().find((elem: BootApp) => elem.activeSessionName === session.name);
-
+        const byName = () => apps.find(app => app.activeSessionName === session.name);
+        if (this.backend.matchesSessionsByMainClass && configuration.projectName === undefined) {
+            // Not launched by the dashboard, e.g. a Run lens of the IntelliJ extension.
+            // Match by main class first: the session name is only the class name,
+            // and another app may still hold it from an earlier run.
+            return this.manager.getOnlyAppByMainClass(configuration.mainClass, configuration.file) ?? byName();
+        }
         // workaround if not launched from dashboard, where `activeSessionName` is not set
         // See https://github.com/microsoft/vscode-spring-boot-dashboard/issues/177
-        if (app === undefined) {
-            app = this.manager.getAppList().find((elem: BootApp) => elem.name === session.configuration.projectName);
-        }
+        return byName() ?? apps.find(app => app.name === configuration.projectName);
+    }
+
+    public onDidStartBootApp(session: vscode.DebugSession): void {
+        const app = this.findAppOfSession(session);
 
         if (app) {
             this.manager.bindDebugSession(app, session);
-            if (isActuatorOnClasspath(session.configuration)) {
-                // actuator enabled: wait live connection to update running state.
-                this._setState(app, AppState.LAUNCHING);
+            if (this.backend.hasActuator(session, app)) {
+                // actuator enabled: wait live connection to update running state,
+                // unless the backend cannot guarantee one.
+                this._setState(app, this.backend.waitsForLiveConnection ? AppState.LAUNCHING : AppState.RUNNING);
                 sendInfo("", { name: "onDidStartBootApp", withActuator: "true" });
             } else {
                 // actuator absent: no live connection, set project as 'running' immediately.
@@ -178,17 +215,7 @@ export class LocalAppController {
         // TODO: How to send a shutdown signal to the app instead of killing the process directly?
         const session: vscode.DebugSession | undefined = this.manager.getSessionByApp(app);
         if (session) {
-            if (isRunInTerminal(session) && app.pid) {
-                // kill corresponding process launched in terminal
-                try {
-                    process.kill(app.pid);
-                } catch (error) {
-                    console.log(error);
-                    app.reset();
-                }
-            } else {
-                await session.customRequest("disconnect", { restart: !!restart });
-            }
+            await this.backend.stop(session, app, restart);
         }
     }
 
@@ -290,7 +317,7 @@ export class LocalAppController {
     private _getLaunchConfig(mainClasData: MainClassData, configResource: vscode.Uri) {
         const launchConfigurations: vscode.WorkspaceConfiguration = vscode.workspace.getConfiguration("launch", configResource);
         const rawConfigs: vscode.DebugConfiguration[] = launchConfigurations.configurations;
-        return rawConfigs.find(conf => conf.type === "java" && conf.request === "launch" && conf.mainClass === mainClasData.mainClass && conf.projectName === mainClasData.projectName);
+        return rawConfigs.find(conf => this.backend.supports(conf) && conf.mainClass === mainClasData.mainClass && conf.projectName === mainClasData.projectName);
     }
 
     private async _getMainClassCandidates(app: BootApp): Promise<MainClassData[]> {
@@ -376,7 +403,7 @@ export class LocalAppController {
 
         return configurations
             .filter(config =>
-                isConcreteJavaLaunchConfiguration(config) &&
+                this.backend.supports(config) &&
                 (config.projectName === app.name ||
                     (config.projectName === undefined && includeUnscoped))
             )
@@ -397,18 +424,17 @@ export class LocalAppController {
     }
 
     private async _createNewLaunchConfig(mainClasData: MainClassData, configResource: vscode.Uri): Promise<vscode.DebugConfiguration> {
-        const newConfig = {
-            type: "java",
-            name: this._constructLaunchConfigName(mainClasData.mainClass, mainClasData.projectName),
-            request: "launch",
-            cwd: "${workspaceFolder}",
-            mainClass: mainClasData.mainClass,
-            projectName: mainClasData.projectName,
-            args: "",
-            envFile: "${workspaceFolder}/.env"
-        };
         const launchConfigurations: vscode.WorkspaceConfiguration = vscode.workspace.getConfiguration("launch", configResource);
         const configs: vscode.DebugConfiguration[] = launchConfigurations.configurations;
+        const newConfig = this.backend.createLaunchConfiguration(
+            mainClasData,
+            this._constructLaunchConfigName(mainClasData.mainClass, mainClasData.projectName),
+            {
+                takenNames: configs.map(config => config.name),
+                // The folder whose launch.json gets the entry.
+                workspaceFolder: vscode.workspace.getWorkspaceFolder(configResource)?.uri
+            }
+        );
         configs.push(newConfig);
         await launchConfigurations.update("configurations", configs, vscode.ConfigurationTarget.WorkspaceFolder);
         return newConfig;
@@ -430,53 +456,32 @@ export class LocalAppController {
 
 }
 
-function isRunInTerminal(session: vscode.DebugSession) {
-    return session.configuration.noDebug === true && session.configuration.console !== "internalConsole";
-}
+/**
+ * Returns a copy of `debugConfiguration` with the JVM flags that Spring Tools and the
+ * dashboard need to reach the app over JMX. Flags that are already set are skipped.
+ */
+async function withJmxFlags(debugConfiguration: vscode.DebugConfiguration, backend: JavaBackendAdapter): Promise<vscode.DebugConfiguration> {
+    const vmArgs = backend.readVmArgs(debugConfiguration);
+    // Each flag is `probe + value`, added only if the configured arguments do not contain the probe.
+    const defaults: Array<[probe: string, value: string | (() => Promise<string>)]> = [
+        ["-Dcom.sun.management.jmxremote", ""],
+        // Lazy: a free port is looked up only when none is configured.
+        ["-Dcom.sun.management.jmxremote.port", async () => `=${await getPort()}`],
+        ["-Dcom.sun.management.jmxremote.authenticate=", "false"],
+        ["-Dcom.sun.management.jmxremote.ssl=", "false"],
+        ["-Dspring.jmx.enabled=", "true"],
+        ["-Djava.rmi.server.hostname=", "localhost"],
+        ["-Dspring.application.admin.enabled=", "true"],
+        ["-Dspring.boot.project.name=", `${debugConfiguration.projectName}`],
+    ];
 
-function isActuatorOnClasspath(debugConfiguration: vscode.DebugConfiguration): boolean {
-    if (Array.isArray(debugConfiguration.classPaths)) {
-        return !!debugConfiguration.classPaths.find(isActuatorJarFile);
+    const flags: string[] = [];
+    for (const [probe, value] of defaults) {
+        if (vmArgs.indexOf(probe) < 0) {
+            flags.push(probe + (typeof value === "string" ? value : await value()));
+        }
     }
-    return false;
-}
-
-async function resolveDebugConfigurationWithSubstitutedVariables(debugConfiguration: vscode.DebugConfiguration): Promise<vscode.DebugConfiguration> {
-    if (!debugConfiguration.vmArgs) {
-        debugConfiguration.vmArgs = "";
-    } else if (debugConfiguration.vmArgs instanceof Array) {
-        debugConfiguration.vmArgs = debugConfiguration.vmArgs.join(" ");
-    }
-
-    // Add default vmArgs if not specified
-    if (debugConfiguration.vmArgs.indexOf("-Dcom.sun.management.jmxremote") < 0) {
-        debugConfiguration.vmArgs += " -Dcom.sun.management.jmxremote";
-    }
-    if (debugConfiguration.vmArgs.indexOf("-Dcom.sun.management.jmxremote.port") < 0) {
-        const jmxport = await getPort();
-        debugConfiguration.vmArgs += ` -Dcom.sun.management.jmxremote.port=${jmxport}`;
-    }
-    if (debugConfiguration.vmArgs.indexOf("-Dcom.sun.management.jmxremote.authenticate=") < 0) {
-        debugConfiguration.vmArgs += " -Dcom.sun.management.jmxremote.authenticate=false";
-    }
-    if (debugConfiguration.vmArgs.indexOf("-Dcom.sun.management.jmxremote.ssl=") < 0) {
-        debugConfiguration.vmArgs += " -Dcom.sun.management.jmxremote.ssl=false";
-    }
-    if (debugConfiguration.vmArgs.indexOf("-Dspring.jmx.enabled=") < 0) {
-        debugConfiguration.vmArgs += " -Dspring.jmx.enabled=true";
-    }
-    if (debugConfiguration.vmArgs.indexOf("-Djava.rmi.server.hostname=") < 0) {
-        debugConfiguration.vmArgs += " -Djava.rmi.server.hostname=localhost";
-    }
-    if (debugConfiguration.vmArgs.indexOf("-Dspring.application.admin.enabled=") < 0) {
-        debugConfiguration.vmArgs += " -Dspring.application.admin.enabled=true";
-    }
-    if (debugConfiguration.vmArgs.indexOf("-Dspring.boot.project.name=") < 0) {
-        debugConfiguration.vmArgs += ` -Dspring.boot.project.name=${debugConfiguration.projectName}`;
-    }
-
-
-    return debugConfiguration;
+    return backend.appendVmArgs(debugConfiguration, flags);
 }
 
 function parseJMXPort(vmArgs: string): number | undefined {

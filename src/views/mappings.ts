@@ -222,13 +222,17 @@ export class MappingsDataProvider implements vscode.TreeDataProvider<TreeData> {
         for (const lp of this.store.keys()) {
             const mappings = this.store.get(lp);
             const found = mappings?.filter(m => m.corresponding).find(sm => locationEquals(sm.corresponding?.location, location));
-            return found;
+            if (found) {
+                return found;
+            }
         }
         // fallback to check static beans
         for (const app of this.staticData.keys()) {
             const staticBeans = this.staticData.get(app);
             const found = staticBeans?.find(sb => locationEquals(sb.location, location));
-            return found;
+            if (found) {
+                return found;
+            }
         }
 
         return undefined;

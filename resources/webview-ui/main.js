@@ -96,8 +96,7 @@
           displayProcess(processes);
           break;
         case "removeProcess":
-          const p = JSON.parse(event.data.process);
-          removeProcess(p.liveProcess.processKey);
+          removeProcess(event.data.processKey);
           break;
         case "updateSettings":
           interval = event.data.interval;
@@ -126,7 +125,9 @@
     if (processKey !== '' || processKey !== undefined) {
       var key = window.btoa(processKey);
       const option = document.getElementById(key);
-      option.remove(option.index);
+      if (option) {
+        option.remove();
+      }
       const currentSelection = document.getElementById("dropdown-processList").value;
       let chartStatus = Chart.getChart("chart");
       if (chartStatus !== undefined && currentSelection === key) {
@@ -332,7 +333,7 @@
 
   function formula(next, prev, type) {
     if (type === "Gc Pauses") {
-      return next.count < prev.count ? 1000 * (next.total - prev.total) / (next.count - prev.count) : 0;
+      return next.count > prev.count ? 1000 * (next.total - prev.total) / (next.count - prev.count) : 0;
     }
     return next.count - prev.count;
   }

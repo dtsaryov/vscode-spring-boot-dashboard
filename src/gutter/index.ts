@@ -94,6 +94,9 @@ export function dispose() {
     while (disposables.length > 0) {
         disposables.pop()?.dispose();
     }
+    // Disposing a decoration type removes its icons from all editors.
+    DECORATION_TYPE_BEAN?.dispose();
+    DECORATION_TYPE_ENDPOINT?.dispose();
 }
 
 function setDecorationOptions(textEditor: vscode.TextEditor, beans: StaticBean[], mappings: StaticEndpoint[]): void {

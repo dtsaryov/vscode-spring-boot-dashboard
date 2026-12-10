@@ -153,7 +153,7 @@ export class MemoryViewProvider implements vscode.WebviewViewProvider {
                 case "FetchData": {
                     const type = message.type;
                     if (processKey === '') {
-                        processKey = this.storeLiveProcesses.values().next().value.liveProcess?.processKey;
+                        processKey = this.storeLiveProcesses.values().next().value?.processKey;
                     }
                     if (type !== '' && type === "Heap Memory" && processKey !== undefined && processKey !== '') {
                         const targetLiveProcess = Array.from(this.storeHeapMemoryMetrics.keys()).find(lp => lp.processKey === processKey) ?? new LiveProcess(processKey);
@@ -227,7 +227,7 @@ export class MemoryViewProvider implements vscode.WebviewViewProvider {
             if (this._view) {
                 this._view.webview.postMessage({
                     command: "removeProcess",
-                    process: JSON.stringify(process),
+                    processKey: process.processKey,
                 });
             }
         }

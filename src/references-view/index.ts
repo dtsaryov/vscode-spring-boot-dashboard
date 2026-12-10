@@ -45,6 +45,14 @@ export async function showBeanHierarchy(bean: Bean, direction?: BeansDirection) 
     if (tree) {
         const detail = await getBeanDetail(bean.processKey, bean.id);
         if (detail?.length) {
+            const beanWithDetail = { ...bean, ...detail[0] };
+            const uriString = await getUrlOfBeanType(beanWithDetail.type);
+            if (!uriString) {
+                // Nothing to show, so keep the current bean and tree direction.
+                vscode.window.showWarningMessage(`The source of ${beanWithDetail.type} is not found.`);
+                return;
+            }
+
             // successful, update contextKey and cached direction etc.
             currentBean = bean;
             currentDirection = direction ?? currentDirection ?? DEFAULT_DIRECTION;
@@ -52,8 +60,6 @@ export async function showBeanHierarchy(bean: Bean, direction?: BeansDirection) 
             await vscode.commands.executeCommand("setContext", "beanHierarchy:direction", contextValue);
 
             // update tree
-            const beanWithDetail = { ...bean, ...detail[0] };
-            const uriString = await getUrlOfBeanType(beanWithDetail.type);
             const location = asLocation(uriString);
             const input = new BeansTreeInput(location, beanWithDetail, currentDirection);
             tree.setInput(input);

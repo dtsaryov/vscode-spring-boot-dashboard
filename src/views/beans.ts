@@ -242,7 +242,9 @@ export class BeansDataProvider implements vscode.TreeDataProvider<TreeData> {
         for (const app of this.staticData.keys()) {
             const staticBeans = this.staticData.get(app);
             const found = staticBeans?.find(sb => locationEquals(sb.location, location));
-            return found;
+            if (found) {
+                return found;
+            }
         }
 
         return undefined;
@@ -261,10 +263,16 @@ export async function openBeanHandler(bean: Bean) {
 
     if (bean.type) {
         const rawUriString = await getUrlOfBeanType(bean.type);
+        if (!rawUriString) {
+            vscode.window.showWarningMessage(`The source of ${bean.type} is not found.`);
+            return;
+        }
         const [uriString, line] = rawUriString.split("#");
         let range;
         if (line && line.match(/^[0-9]+$/)) {
-            range = new vscode.Range(Number(line), 0, Number(line), 0);
+            // The line of the link is 1-based, editor positions are 0-based.
+            const lineIndex = Math.max(Number(line) - 1, 0);
+            range = new vscode.Range(lineIndex, 0, lineIndex, 0);
         }
         if (uriString) {
             await vscode.commands.executeCommand("vscode.open", vscode.Uri.parse(uriString), { preserveFocus: true, selection: range });

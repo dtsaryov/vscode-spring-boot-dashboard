@@ -58,11 +58,29 @@ export async function sleep(ms: number) {
 export function isConcreteJavaLaunchConfiguration(
     config: vscode.DebugConfiguration
 ): config is vscode.DebugConfiguration & { mainClass: string } {
-    return config.type === "java" &&
+    return isConcreteLaunchConfiguration(config, "java");
+}
+
+/** Whether `config` launches a fixed main class, i.e. one without a `${...}` variable. */
+export function isConcreteLaunchConfiguration(
+    config: vscode.DebugConfiguration,
+    debugType: string
+): config is vscode.DebugConfiguration & { mainClass: string } {
+    return config.type === debugType &&
         config.request === "launch" &&
         typeof config.mainClass === "string" &&
         config.mainClass.trim().length > 0 &&
         !/\$\{[^}]+\}/.test(config.mainClass);
+}
+
+/**
+ * Reads the process id from a `processid` debug event. Only a positive integer counts:
+ * zero and negative ids address process groups when a signal is sent.
+ */
+export function parseProcessId(body: unknown): number | undefined {
+    const raw: unknown = (body as { processId?: unknown } | null | undefined)?.processId;
+    const pid = typeof raw === "string" && raw.trim() !== "" ? Number(raw) : raw;
+    return typeof pid === "number" && Number.isInteger(pid) && pid > 0 ? pid : undefined;
 }
 
 export function isActuatorJarFile(f: string): boolean {

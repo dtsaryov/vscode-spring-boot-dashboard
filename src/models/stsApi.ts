@@ -147,15 +147,16 @@ export async function refreshLiveProcessData(processKey: string, endpoint?: stri
 /**
  * @param beanType full qualified name of a class
  */
-export async function getUrlOfBeanType(beanType: string) {
+export async function getUrlOfBeanType(beanType: string): Promise<string | undefined> {
     const bindingKey = `L${beanType.replace(/\./g, "/")};`;
-    const uriString = await vscode.commands.executeCommand<string>("java.execute.workspaceCommand",
+    const answer = await vscode.commands.executeCommand<unknown>("java.execute.workspaceCommand",
         "sts.java.javadocHoverLink", {
             bindingKey,
             lookInOtherProjects: true
         }
     );
-    return uriString;
+    // Empty when the Java extension cannot find the type.
+    return typeof answer === "string" && answer.length > 0 ? answer : undefined;
 }
 
 /**

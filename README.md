@@ -29,7 +29,13 @@ Or launch VS Code Quick Open (`Ctrl + P`), paste the following command, and pres
 ```bash
 ext install vscode-spring-boot-dashboard
 ```
-> Note: this extension has a dependency on VS Code extensions of [Debugger for Java](https://marketplace.visualstudio.com/items?itemName=vscjava.vscode-java-debug) and [Spring Boot Tools](https://marketplace.visualstudio.com/items?itemName=vmware.vscode-spring-boot) (version 2.5.0 or newer).
+> Note: this extension has a dependency on the VS Code extension [Spring Boot Tools](https://marketplace.visualstudio.com/items?itemName=vmware.vscode-spring-boot) (version 2.5.0 or newer), which is installed with it.
+>
+> It also needs one Java extension, which you install yourself:
+> - [Language Support for Java by Red Hat](https://marketplace.visualstudio.com/items?itemName=redhat.java) together with [Debugger for Java](https://marketplace.visualstudio.com/items?itemName=vscjava.vscode-java-debug), or
+> - [Java and Kotlin by IntelliJ IDEA](https://marketplace.visualstudio.com/items?itemName=JetBrains.intellij-server). Run and Debug need a version of that extension that reports the main classes of a project, which version 1.0.162 does not. Live information of a running app (live beans, mappings, properties and memory) needs a version of Spring Boot Tools that connects to an app launched by that extension.
+>
+> When both Java extensions are enabled, the dashboard uses Language Support for Java by Red Hat.
 
 ## How to get started
 

@@ -4,3 +4,4 @@ node_modules
 *.vsix
 lib/java-extension.jar
 dist
+.idea

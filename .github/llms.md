@@ -13,7 +13,7 @@ Spring Boot Dashboard is a lightweight extension in Visual Studio Code (VS Code)
 - JDK (version 1.8.0 or later)
 - VS Code (version 1.19.0 or later)
 
-This extension has a dependency on VS Code extensions of [Debugger for Java](https://marketplace.visualstudio.com/items?itemName=vscjava.vscode-java-debug) and [Spring Boot Tools](https://marketplace.visualstudio.com/items?itemName=vmware.vscode-spring-boot).
+This extension has a dependency on the VS Code extension [Spring Boot Tools](https://marketplace.visualstudio.com/items?itemName=vmware.vscode-spring-boot). It also needs one Java extension: [Language Support for Java by Red Hat](https://marketplace.visualstudio.com/items?itemName=redhat.java) together with [Debugger for Java](https://marketplace.visualstudio.com/items?itemName=vscjava.vscode-java-debug), or [Java and Kotlin by IntelliJ IDEA](https://marketplace.visualstudio.com/items?itemName=JetBrains.intellij-server).
 
 ## Label
 When labeling an issue, follow the rules below per label category:

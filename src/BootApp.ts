@@ -17,23 +17,28 @@ interface MainClassSearchRequest {
 const searchQueue = async.queue(
     async (
         request: MainClassSearchRequest,
-        callback: async.AsyncResultCallback<MainClassData[], Error>
+        callback: async.AsyncResultCallback<unknown, Error>
     ) => {
         try {
-            const resolvedMainClasses =
-                (await vscode.commands.executeCommand<MainClassData[]>(
-                    "java.execute.workspaceCommand",
-                    "vscode.java.resolveMainClass",
-                    request.path
-                )) ?? [];
+            // Comes from another extension, validated in getMainClasses().
+            const answer = await vscode.commands.executeCommand<unknown>(
+                "java.execute.workspaceCommand",
+                "vscode.java.resolveMainClass",
+                request.path
+            );
 
-            callback(undefined, resolvedMainClasses);
+            callback(undefined, answer);
         } catch (error) {
             callback(error as Error);
         }
     },
     Math.max(1, Math.floor(cpus().length / 2))
 );
+
+function isMainClassData(value: unknown): value is MainClassData {
+    const mainClass: unknown = (value as { mainClass?: unknown } | null | undefined)?.mainClass;
+    return typeof mainClass === "string" && mainClass.length > 0;
+}
 
 export enum AppState {
     INACTIVE = 'inactive',
@@ -52,6 +57,8 @@ export class BootApp {
     private _watchdog?: NodeJS.Timeout; // used to watch running process.
 
     public mainClasses: MainClassData[];
+    /** False when the Java extension returned no list at all, as opposed to an empty one. */
+    public mainClassesAnswered = true;
     /**
      * The statically indexed beans and mappings of this app, kept up to date by
      * the symbols controller. Undefined until they have been loaded.
@@ -64,7 +71,10 @@ export class BootApp {
         private _classpath: ClassPathData,
         private _state: AppState,
     ) {
-        this.getMainClasses();
+        // Warm-up for the first Run. A failure is not cached, so Run tries again.
+        this.getMainClasses().catch(error => {
+            console.warn(`Failed to resolve the main classes of ${this._name}.`, error);
+        });
     }
 
     public get activeSessionName(): string | undefined {
@@ -199,14 +209,13 @@ export class BootApp {
     public async getMainClasses(): Promise<MainClassData[]> {
         if (this.mainClasses === undefined) {
             // Note: Command `vscode.java.resolveMainClass` is implemented in extension java-debugger
-            const mainClassList = await searchQueue.pushAsync({
+            const answer = await searchQueue.pushAsync<unknown>({
                 path: this.path,
             });
-            if (mainClassList && mainClassList instanceof Array) {
-                this.mainClasses = mainClassList;
-            } else {
-                return [];
-            }
+            const answered = Array.isArray(answer);
+            this.mainClassesAnswered = answered;
+            // Drop entries without a main class: they cannot be launched or looked up.
+            this.mainClasses = answered ? answer.filter(isMainClassData) : [];
         }
         return this.mainClasses;
     }

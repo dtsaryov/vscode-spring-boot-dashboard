@@ -7,6 +7,8 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { AppState, BootApp } from "../../src/BootApp";
 import { dashboard } from "../../src/global";
+import { IntelliJAdapter } from "../../src/javaRuntime/intellij";
+import { RedHatAdapter } from "../../src/javaRuntime/redhat";
 import { LocalAppController } from "../../src/LocalAppController";
 import { LocalAppManager } from "../../src/LocalAppManager";
 import { ClassPathData, MainClassData } from "../../src/types/jdtls";
@@ -40,7 +42,7 @@ suite("Launch configuration main classes", () => {
         otherWorkspaceFolder = otherFolder;
         await setupTestEnv();
         manager = dashboard.appsProvider.manager;
-        controller = new LocalAppController(manager, dashboard.context);
+        controller = new LocalAppController(manager, dashboard.context, new RedHatAdapter());
     });
 
     setup(async () => {
@@ -673,6 +675,116 @@ suite("Launch configuration main classes", () => {
             );
         });
     }
+
+    test("Adds each JMX flag that the configuration does not set, in a fixed order", async () => {
+        const vmArgsOfLaunch = async (vmArgs: string): Promise<string> => {
+            await launch.update("configurations", [{ ...configuration("library.Application", app.name), vmArgs }], vscode.ConfigurationTarget.WorkspaceFolder);
+            const originalStartDebugging = vscode.debug.startDebugging;
+            let started: vscode.DebugConfiguration | undefined;
+            try {
+                vscode.debug.startDebugging = async (_folder, debugConfiguration) => {
+                    assert.ok(typeof debugConfiguration !== "string");
+                    started = debugConfiguration;
+                    return true;
+                };
+                await controller.runBootApp(app);
+            } finally {
+                vscode.debug.startDebugging = originalStartDebugging;
+            }
+            assert.ok(started);
+            return started.vmArgs;
+        };
+        app.mainClasses = [];
+
+        const allFlags = await vmArgsOfLaunch("-Dcustom=true");
+        assert.ok(app.jmxPort);
+        assert.strictEqual(allFlags, [
+            "-Dcustom=true",
+            "-Dcom.sun.management.jmxremote",
+            `-Dcom.sun.management.jmxremote.port=${app.jmxPort}`,
+            "-Dcom.sun.management.jmxremote.authenticate=false",
+            "-Dcom.sun.management.jmxremote.ssl=false",
+            "-Dspring.jmx.enabled=true",
+            "-Djava.rmi.server.hostname=localhost",
+            "-Dspring.application.admin.enabled=true",
+            `-Dspring.boot.project.name=${app.name}`
+        ].join(" "));
+
+        // Configured flags win. A configured port also covers the plain `jmxremote` flag.
+        const presetFlags = await vmArgsOfLaunch("-Dcom.sun.management.jmxremote.port=9999 -Dspring.jmx.enabled=false");
+        assert.strictEqual(app.jmxPort, 9999);
+        assert.strictEqual(presetFlags, [
+            "-Dcom.sun.management.jmxremote.port=9999 -Dspring.jmx.enabled=false",
+            "-Dcom.sun.management.jmxremote.authenticate=false",
+            "-Dcom.sun.management.jmxremote.ssl=false",
+            "-Djava.rmi.server.hostname=localhost",
+            "-Dspring.application.admin.enabled=true",
+            `-Dspring.boot.project.name=${app.name}`
+        ].join(" "));
+    });
+
+    test("Launches with the IntelliJ debug type and leaves the java entries alone", async () => {
+        const intellij = new LocalAppController(manager, dashboard.context, new IntelliJAdapter());
+        const filePath = path.join(vscode.Uri.parse(app.path).fsPath, "src", "Application.java");
+        app.mainClasses = [{ mainClass: "example.Application", projectName: app.name, filePath }];
+        const generatedName = "Spring Boot-Application<example>";
+        const javaConfig = { ...configuration("example.Application", app.name), name: generatedName, vmArgs: "-Djava.only=true" };
+        await launch.update("configurations", [javaConfig], vscode.ConfigurationTarget.WorkspaceFolder);
+
+        const originalStartDebugging = vscode.debug.startDebugging;
+        const startedConfigurations: vscode.DebugConfiguration[] = [];
+        try {
+            vscode.debug.startDebugging = async (_folder, debugConfiguration) => {
+                assert.ok(typeof debugConfiguration !== "string");
+                startedConfigurations.push(debugConfiguration);
+                return true;
+            };
+            await intellij.runBootApp(app, false, "dev");
+            // The second Run reuses the entry saved by the first.
+            await intellij.runBootApp(app, true);
+        } finally {
+            vscode.debug.startDebugging = originalStartDebugging;
+        }
+
+        const savedConfig = {
+            type: "intellij_jvm",
+            name: `${generatedName} (IntelliJ)`,
+            request: "launch",
+            cwd: "${workspaceFolder}",
+            mainClass: "example.Application",
+            projectName: app.name,
+            // Relative, so the entry also works in another clone.
+            file: "${workspaceFolder}/launch fixtures #1/app/src/Application.java",
+            args: []
+        };
+        // The JMX flags are not saved to launch.json.
+        assert.deepStrictEqual(
+            vscode.workspace.getConfiguration("launch", vscode.Uri.parse(app.path)).get("configurations"),
+            [javaConfig, savedConfig]
+        );
+
+        assert.strictEqual(startedConfigurations.length, 2);
+        const [run, debug] = startedConfigurations;
+        for (const started of startedConfigurations) {
+            assert.strictEqual(started.type, "intellij_jvm");
+            assert.strictEqual(started.name, savedConfig.name);
+            assert.strictEqual(started.file, savedConfig.file);
+            assert.strictEqual(started.projectName, app.name);
+            assert.strictEqual(started.cwd, vscode.Uri.parse(app.path).fsPath);
+            assert.deepStrictEqual(started.args, []);
+            assert.strictEqual(started.envFile, undefined);
+            assert.ok(Array.isArray(started.vmArgs));
+            assert.ok(started.vmArgs.every((arg: unknown) => typeof arg === "string" && !arg.includes(" ")));
+            assert.ok(started.vmArgs.includes(`-Dspring.boot.project.name=${app.name}`));
+            assert.ok(started.vmArgs.includes("-Dspring.jmx.enabled=true"));
+            assert.ok(!started.vmArgs.includes("-Djava.only=true"));
+        }
+        assert.strictEqual(run.noDebug, true);
+        assert.ok(run.vmArgs.includes("-Dspring.profiles.active=dev"));
+        assert.strictEqual(debug.noDebug, false);
+        assert.ok(!debug.vmArgs.some((arg: string) => arg.startsWith("-Dspring.profiles.active=")));
+        assert.strictEqual(app.jmxPort, Number(/-Dcom\.sun\.management\.jmxremote\.port=(\d+)/.exec(debug.vmArgs.join(" "))?.[1]));
+    });
 
     test("Builds launch names for qualified and unqualified main classes", () => {
         assert.strictEqual(controller["_constructLaunchConfigName"]("example.Application"), "Spring Boot-Application");
